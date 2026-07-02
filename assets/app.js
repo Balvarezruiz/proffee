@@ -4,6 +4,13 @@ const page = document.body.dataset.page;
 const productSlug = document.body.dataset.product;
 const rootPrefix = getRootPrefix();
 const app = document.querySelector("#app");
+const CART_STORAGE_KEY = "proffee-cart";
+const DEFAULT_PRODUCT_PRICE = 9500;
+const priceFormatter = new Intl.NumberFormat("es-AR", {
+  style: "currency",
+  currency: "ARS",
+  maximumFractionDigits: 0,
+});
 
 function getRootPrefix() {
   const depth = location.pathname.split("/").filter(Boolean);
@@ -21,8 +28,9 @@ function layout(content) {
     ${Header()}
     <main>${content}</main>
     ${Footer()}
+    ${CartDrawer()}
   `;
-  wireCartButtons();
+  wireCart();
   wireFlipButtons();
 }
 
@@ -43,9 +51,9 @@ function Header() {
         <a href="${href("donde-comprar/index.html")}">Dónde comprar</a>
         <a href="${href("nosotros/index.html")}">Sobre nosotros</a>
       </nav>
-      <button class="icon-button" type="button" aria-label="Carrito">
+      <button class="icon-button" type="button" aria-label="Abrir carrito" data-cart-open>
         <span class="cart-icon" aria-hidden="true"></span>
-        <span class="cart-count">0</span>
+        <span class="cart-count" aria-live="polite">0</span>
       </button>
     </header>
   `;
@@ -161,10 +169,10 @@ function ProductPage() {
         <p class="subtitle">${product.subtitle}</p>
         <div class="badges">${badges.map((badge) => `<span>${badge}</span>`).join("")}</div>
         <p>${product.short}</p>
-        <p class="price">$9.500</p>
+        <p class="price">${formatPrice(getProductPrice(product))}</p>
         <div class="actions">
-          <button class="button primary cart-action" type="button">Agregar al carrito</button>
-          <button class="button secondary cart-action" type="button">Comprar ahora</button>
+          <button class="button primary cart-action" type="button" data-product-slug="${product.slug}">Agregar al carrito</button>
+          <button class="button secondary cart-action" type="button" data-product-slug="${product.slug}" data-cart-open-after="true">Comprar ahora</button>
         </div>
       </div>
     </section>
@@ -255,7 +263,10 @@ function ProductCard(product) {
         <p>${product.short}</p>
       </div>
       <div class="badges compact-badges">${badges.slice(0, 3).map((badge) => `<span>${badge}</span>`).join("")}</div>
-      <a class="button secondary full" href="${href(`productos/${product.slug}/index.html`)}">Ver producto</a>
+      <div class="product-card-actions">
+        <button class="button primary full cart-action" type="button" data-product-slug="${product.slug}">Agregar</button>
+        <a class="button secondary full" href="${href(`productos/${product.slug}/index.html`)}">Ver producto</a>
+      </div>
     </article>
   `;
 }
@@ -310,13 +321,224 @@ function CTASection(
   `;
 }
 
-function wireCartButtons() {
+function CartDrawer() {
+  return `
+    <div class="cart-backdrop" data-cart-close aria-hidden="true"></div>
+    <aside class="cart-drawer" data-cart-drawer aria-hidden="true" aria-labelledby="cart-title">
+      <div class="cart-drawer-header">
+        <div>
+          <p class="eyebrow">Tu compra</p>
+          <h2 id="cart-title">Carrito</h2>
+        </div>
+        <button class="cart-close" type="button" aria-label="Cerrar carrito" data-cart-close>×</button>
+      </div>
+      <div class="cart-items" data-cart-items></div>
+      <div class="cart-summary">
+        <div class="cart-total">
+          <span>Total estimado</span>
+          <strong data-cart-total>${formatPrice(0)}</strong>
+        </div>
+        <p class="cart-note">El carrito queda guardado en este navegador para que puedas retomarlo cuando quieras.</p>
+        <a class="button primary full" href="mailto:hola@proffee.com.ar" data-cart-checkout>Finalizar pedido</a>
+        <button class="button secondary full cart-clear" type="button" data-cart-clear>Vaciar carrito</button>
+      </div>
+    </aside>
+  `;
+}
+
+function wireCart() {
+  renderCart();
+
+  document.querySelectorAll("[data-cart-open]").forEach((button) => {
+    button.addEventListener("click", openCart);
+  });
+
+  document.querySelectorAll("[data-cart-close]").forEach((button) => {
+    button.addEventListener("click", closeCart);
+  });
+
   document.querySelectorAll(".cart-action").forEach((button) => {
     button.addEventListener("click", () => {
-      document.querySelector(".cart-count").textContent = "1";
-      button.textContent = "Agregado";
+      const slug = button.dataset.productSlug || productSlug;
+      if (!slug) return;
+
+      addToCart(slug);
+      flashCartButton(button);
+
+      if (button.dataset.cartOpenAfter === "true") {
+        openCart();
+      }
     });
   });
+
+  const drawer = document.querySelector("[data-cart-drawer]");
+  drawer?.addEventListener("click", (event) => {
+    const control = event.target.closest("[data-cart-quantity], [data-cart-remove]");
+    if (!control) return;
+
+    const slug = control.dataset.slug;
+    if (!slug) return;
+
+    if (control.dataset.cartRemove === "true") {
+      removeFromCart(slug);
+      return;
+    }
+
+    const delta = Number(control.dataset.cartQuantity || 0);
+    changeCartQuantity(slug, delta);
+  });
+
+  document.querySelector("[data-cart-clear]")?.addEventListener("click", () => {
+    saveCart({});
+    renderCart();
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && document.body.classList.contains("cart-open")) {
+      closeCart();
+    }
+  });
+}
+
+function openCart() {
+  document.body.classList.add("cart-open");
+  document.querySelector("[data-cart-drawer]")?.setAttribute("aria-hidden", "false");
+  document.querySelector("[data-cart-open]")?.setAttribute("aria-expanded", "true");
+}
+
+function closeCart() {
+  document.body.classList.remove("cart-open");
+  document.querySelector("[data-cart-drawer]")?.setAttribute("aria-hidden", "true");
+  document.querySelector("[data-cart-open]")?.setAttribute("aria-expanded", "false");
+}
+
+function readCart() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(CART_STORAGE_KEY) || "{}");
+    return Object.fromEntries(
+      Object.entries(stored)
+        .filter(([slug, quantity]) => products.some((product) => product.slug === slug) && Number(quantity) > 0)
+        .map(([slug, quantity]) => [slug, Math.max(1, Math.floor(Number(quantity)))])
+    );
+  } catch {
+    return {};
+  }
+}
+
+function saveCart(cart) {
+  localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
+}
+
+function addToCart(slug) {
+  const cart = readCart();
+  cart[slug] = (cart[slug] || 0) + 1;
+  saveCart(cart);
+  renderCart();
+}
+
+function changeCartQuantity(slug, delta) {
+  const cart = readCart();
+  const nextQuantity = (cart[slug] || 0) + delta;
+
+  if (nextQuantity <= 0) {
+    delete cart[slug];
+  } else {
+    cart[slug] = nextQuantity;
+  }
+
+  saveCart(cart);
+  renderCart();
+}
+
+function removeFromCart(slug) {
+  const cart = readCart();
+  delete cart[slug];
+  saveCart(cart);
+  renderCart();
+}
+
+function renderCart() {
+  const cart = readCart();
+  const items = getCartItems(cart);
+  const totalItems = items.reduce((sum, item) => sum + item.quantity, 0);
+  const total = items.reduce((sum, item) => sum + getProductPrice(item.product) * item.quantity, 0);
+
+  document.querySelectorAll(".cart-count").forEach((counter) => {
+    counter.textContent = String(totalItems);
+    counter.toggleAttribute("hidden", totalItems === 0);
+  });
+
+  const itemsRoot = document.querySelector("[data-cart-items]");
+  if (itemsRoot) {
+    itemsRoot.innerHTML = items.length
+      ? items.map(CartItem).join("")
+      : `<div class="cart-empty"><h3>Tu carrito está vacío</h3><p>Agregá tu sabor favorito y lo dejamos guardado para cuando vuelvas.</p></div>`;
+  }
+
+  const totalRoot = document.querySelector("[data-cart-total]");
+  if (totalRoot) totalRoot.textContent = formatPrice(total);
+
+  const checkout = document.querySelector("[data-cart-checkout]");
+  if (checkout) {
+    checkout.classList.toggle("is-disabled", items.length === 0);
+    checkout.setAttribute("aria-disabled", String(items.length === 0));
+    checkout.href = items.length ? buildCheckoutHref(items, total) : "mailto:hola@proffee.com.ar";
+  }
+}
+
+function CartItem({ product, quantity }) {
+  const itemTotal = getProductPrice(product) * quantity;
+
+  return `
+    <article class="cart-item">
+      <img src="${href(product.images.front)}" alt="${product.name}" />
+      <div class="cart-item-copy">
+        <h3>${product.name}</h3>
+        <span>${formatPrice(getProductPrice(product))} c/u</span>
+        <div class="cart-quantity" aria-label="Cantidad de ${product.name}">
+          <button type="button" data-cart-quantity="-1" data-slug="${product.slug}" aria-label="Restar ${product.name}">−</button>
+          <strong>${quantity}</strong>
+          <button type="button" data-cart-quantity="1" data-slug="${product.slug}" aria-label="Sumar ${product.name}">+</button>
+        </div>
+      </div>
+      <div class="cart-item-side">
+        <strong>${formatPrice(itemTotal)}</strong>
+        <button type="button" data-cart-remove="true" data-slug="${product.slug}">Quitar</button>
+      </div>
+    </article>
+  `;
+}
+
+function getCartItems(cart) {
+  return products
+    .filter((product) => cart[product.slug])
+    .map((product) => ({ product, quantity: cart[product.slug] }));
+}
+
+function getProductPrice(product) {
+  return product.price || DEFAULT_PRODUCT_PRICE;
+}
+
+function formatPrice(value) {
+  return priceFormatter.format(value).replace(/\s/g, " ");
+}
+
+function buildCheckoutHref(items, total) {
+  const detail = items.map(({ product, quantity }) => `- ${quantity} x ${product.name}`).join("\n");
+  const body = `Hola, quiero hacer un pedido de Proffee:\n\n${detail}\n\nTotal estimado: ${formatPrice(total)}\n\nGracias.`;
+  return `mailto:hola@proffee.com.ar?subject=${encodeURIComponent("Pedido Proffee")}&body=${encodeURIComponent(body)}`;
+}
+
+function flashCartButton(button) {
+  const originalLabel = button.dataset.originalLabel || button.textContent;
+  button.dataset.originalLabel = originalLabel;
+  button.textContent = "Agregado";
+  button.disabled = true;
+
+  window.setTimeout(() => {
+    button.textContent = originalLabel;
+    button.disabled = false;
+  }, 900);
 }
 
 function wireFlipButtons() {
