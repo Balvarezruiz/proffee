@@ -1094,7 +1094,20 @@ th {
   }
 
   .product-card {
-    grid-template-rows: 250px auto auto auto;
+    grid-template-rows: auto auto auto auto;
+    gap: 20px;
+  }
+
+  .product-art {
+    min-height: 260px;
+  }
+
+  .product-photo-card .product-side {
+    padding: 18px 34px 28px;
+  }
+
+  .product-card h3 {
+    margin-bottom: 8px;
   }
 
   .cta-section {
